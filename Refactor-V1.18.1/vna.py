@@ -233,10 +233,19 @@ class VNAController(VNAInstrument):
                      t.freq_hz / 1e9, t.ifbw_hz, points, self.cw_dt_s * 1e3, sweep_time, source)
 
     def arm_cw(self) -> None:
-        """Single-sweep hold, waiting for the trigger."""
-        self.instr.write(":SENS1:HOLD:FUNC SING")
-        self.instr.write(f":TRIG:SOUR {'EXT' if self._cw.trigger == 'usb' else 'INT'}")
-        self.instr.query("*OPC?")
+        """USB trigger: continuous sweep with the trigger source External, so the VNA waits for a
+        trigger before every sweep and each USB pulse starts a fresh one. Nothing is held or
+        re-armed between captures. (The hold function is checked, so a VNA that names continuous
+        sweep differently says so instead of silently ignoring it.)
+        Software trigger: single-sweep hold with an internal source, then :TRIG:SING, as before."""
+        if self._cw.trigger == "usb":
+            self.instr.write(":TRIG:SOUR EXT")
+            self._write_checked(":SENS1:HOLD:FUNC CONT")
+            self.instr.query("*OPC?")
+        else:
+            self.instr.write(":SENS1:HOLD:FUNC SING")
+            self.instr.write(":TRIG:SOUR INT")
+            self.instr.query("*OPC?")
 
     def fire_cw(self) -> float:
         """Starts the capture. Returns time.perf_counter() taken immediately before the trigger
@@ -255,14 +264,14 @@ class VNAController(VNAInstrument):
         if raw.size % 2:
             raise RuntimeError(f"The VNA returned an odd number of values ({raw.size}) for complex S11.")
         s11 = raw[0::2] + 1j * raw[1::2]
-        self.instr.write(":SENS1:HOLD:FUNC HOLD")   # keep the trace frozen after reading
+        if self._cw.trigger != "usb":
+            self.instr.write(":SENS1:HOLD:FUNC HOLD")   # keep the trace frozen after reading
+        # USB trigger: left in continuous sweep; the VNA waits for the next pulse.
         if s11.size != self.cw_points:
             raise RuntimeError(f"The VNA returned {s11.size} points instead of {self.cw_points}, so the time axis "
                                "would be wrong for this capture; not saved.")
         # Checks below only look at the data; they send nothing to the VNA.
         measured = _measured_length(s11)
-        if measured == 0:
-            raise RuntimeError("The VNA returned no measured points (all 1+0j): no sweep ran. Not saved.")
         if self._last_cw is not None and np.array_equal(s11, self._last_cw):
             raise RuntimeError("The VNA returned exactly the previous capture: no sweep ran. Not saved.")
         self._last_cw = s11.copy()

@@ -186,7 +186,7 @@ class TransientConfig:
     # "software": the VNA is triggered over the VISA connection.
     trigger: str = "usb"
     trigger_port: str = "COM3"
-    read_margin_s: float = 0.5   # recorded after the last step ends, before the VNA is stopped and read (uses points)
+    read_margin_s: float = 2.0   # wait after the capture should have ended, before reading it (not recorded)
     # Wait after each capture, with the board left at the profile's last voltage, before the stage
     # moves on. Not recorded, so it uses no VNA points (the 5 s arming wait before the next capture
     # also happens at that voltage).
@@ -230,23 +230,11 @@ class TransientConfig:
     def duration_s(self) -> float:
         return float(sum(self.holds_s()))
 
-    @property
-    def buffer_s(self) -> float:
-        """How long the VNA's capture buffer is made: the profile, the read margin, and headroom
-        (2% of the profile, at least 1 s). The capture is read, and the sweep stopped with HOLD,
-        at duration_s + read_margin_s, so the VNA is always stopped partway through its buffer,
-        as the lab's working gimbal scanner does (it sizes each sweep to 80-95% of the buffer).
-        A single sweep left to finish on its own stopped the next external trigger from
-        starting a capture. The headroom also covers the sample-interval estimate being off, so
-        it is kept small to leave points for a high IF bandwidth; with sample_overhead_s set from
-        the measured interval the estimate is good to well under 1%."""
-        return self.duration_s + self.read_margin_s + max(1.0, 0.02 * self.duration_s)
-
     def estimated_points(self) -> int:
         """Samples needed to cover the profile, from the estimated sample interval (the VNA's
         own sweep time is used once connected)."""
         import math
-        return math.ceil(self.buffer_s / (1.0 / self.ifbw_hz + self.sample_overhead_s))
+        return math.ceil(self.duration_s / (1.0 / self.ifbw_hz + self.sample_overhead_s))
 
 
 @dataclass

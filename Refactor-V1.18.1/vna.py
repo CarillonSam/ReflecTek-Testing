@@ -227,7 +227,6 @@ class VNAController(VNAInstrument):
             points = math.ceil(points * duration / sweep_time) + 1
         else:
             raise RuntimeError(f"Couldn't set up a CW capture covering {duration:g} s (last: {sweep_time:g} s).")
-        self._last_cw = None
         self.cw_points, self.cw_sweep_time_s = points, sweep_time
         self.cw_dt_s, self.cw_dt_source = sweep_time / points, source
         logging.info("CW capture: %.4f GHz, IFBW %g Hz, %d points, one every %.4f ms, %.3f s (%s)",
@@ -267,12 +266,11 @@ class VNAController(VNAInstrument):
         if self._last_cw is not None and np.array_equal(s11, self._last_cw):
             raise RuntimeError("The VNA returned exactly the previous capture: no sweep ran. Not saved.")
         self._last_cw = s11.copy()
-        if measured >= s11.size:
-            # The buffer is sized so the read comes before the sweep ends (TransientConfig.buffer_s),
-            # as on the Nov 19 runs that captured every element.
-            logging.warning("The VNA finished the whole capture buffer before it was read (%.1f s after the "
-                            "trigger); lower Sample overhead or Read margin so it is read mid-sweep.",
-                            time.perf_counter() - getattr(self, "_fired_at", time.perf_counter()))
+        if measured < s11.size:
+            # Read before the sweep finished (the VNA is slower per point than the estimate).
+            logging.warning("Capture read before the VNA finished it: the last %d of %d points were never measured. "
+                            "Raise Read margin, or set Sample overhead closer to the real per-point time.",
+                            s11.size - measured, s11.size)
         return s11
 
     def _restore_after_cw(self) -> None:

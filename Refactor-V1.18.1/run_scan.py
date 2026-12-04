@@ -559,6 +559,12 @@ class AutomatedArrayScanner:
             sent[:], finished[:], applied[:] = planned, planned, voltages
             trigger_time = time.strftime("%Y-%m-%dT%H:%M:%S")
         else:
+            # As vna_cw_s11_capture.py: a fresh CW setup right before every capture, then arm,
+            # trigger, wait for the whole sweep, read. With one setup per scan, only the first
+            # capture after it ever swept.
+            if getattr(self, "_cw_captures", 0) > 0:   # the first follows the setup done at the start
+                self.vna.setup_cw(t)
+            self._cw_captures = getattr(self, "_cw_captures", 0) + 1
             self.vna.arm_cw()
             trigger_time = time.strftime("%Y-%m-%dT%H:%M:%S")
             t0 = self.vna.fire_cw()
@@ -571,7 +577,7 @@ class AutomatedArrayScanner:
                     applied[i] = self.array.element_voltage(point.density, point.logical_row, point.logical_col)
                 except Exception:
                     pass
-            _wait_until(t0 + t.duration_s + t.read_margin_s)   # before the buffer ends: see TransientConfig.buffer_s
+            _wait_until(t0 + capture["sweep_time_s"] + t.read_margin_s)   # the whole sweep, then the margin
             s11 = self.vna.read_cw()
             if t.settle_s > 0:   # board stays at the last voltage; not recorded (TransientConfig.settle_s)
                 time.sleep(t.settle_s)

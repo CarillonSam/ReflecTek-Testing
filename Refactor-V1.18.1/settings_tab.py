@@ -81,7 +81,7 @@ FIELD_HINTS = {
     "transient.trigger": "usb: pulse on trigger_port; software: over VISA",
     "transient.trigger_port": "COM port wired to the VNA's external trigger",
     "transient.max_points": "the VNA's limit on points per CW capture",
-    "transient.read_margin_s": "recorded after the last step (uses points)",
+    "transient.read_margin_s": "wait after the sweep ends, before reading (not recorded)",
     "transient.settle_s": "wait after each capture at the last voltage, not recorded",
     "transient.sample_overhead_s": "time per point beyond 1/IFBW (0.00063 measured at 100 Hz)",
 }
@@ -384,7 +384,7 @@ class SettingsTab(ttk.Frame):
         steps = (f"{len(holds)} steps x {holds[0]:g} s" if len(set(holds)) == 1
                  else " + ".join(f"{h:g} s at {v:g} V" for v, h in zip(t.voltages_v, holds)))
         self.transient_summary.configure(foreground="gray30", text=(
-            f"Each point: {steps} = one {t.duration_s:g} s capture ({t.buffer_s:g} s buffer), about "
+            f"Each point: {steps} = one {t.duration_s:g} s capture, about "
             f"{t.estimated_points()} of the VNA's {t.max_points} points, one every {dt_ms:.3f} ms "
             f"(at most {longest:.1f} s at this IF bandwidth)."))
 

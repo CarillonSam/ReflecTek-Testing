@@ -566,6 +566,8 @@ class AutomatedArrayScanner:
                 self.vna.setup_cw(t)
             self._cw_captures = getattr(self, "_cw_captures", 0) + 1
             self.vna.arm_cw()
+            if t.arm_wait_s > 0:   # the VNA drops a trigger that arrives while it is still busy arming
+                time.sleep(t.arm_wait_s)
             trigger_time = time.strftime("%Y-%m-%dT%H:%M:%S")
             t0 = self.vna.fire_cw()
             for i, v in enumerate(voltages):

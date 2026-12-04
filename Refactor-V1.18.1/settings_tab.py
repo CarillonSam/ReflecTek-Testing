@@ -83,6 +83,7 @@ FIELD_HINTS = {
     "transient.max_points": "the VNA's limit on points per CW capture",
     "transient.read_margin_s": "wait after the sweep ends, before reading (not recorded)",
     "transient.settle_s": "wait after each capture at the last voltage, not recorded",
+    "transient.arm_wait_s": "wait after arming the VNA before the trigger pulse",
     "transient.sample_overhead_s": "time per point beyond 1/IFBW (0.00063 measured at 100 Hz)",
 }
 # Advanced text fields that only take fixed values: shown as a dropdown instead of a text box.

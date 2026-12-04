@@ -191,6 +191,10 @@ class TransientConfig:
     # moves on. Not recorded, so it uses no VNA points (the 5 s arming wait before the next capture
     # also happens at that voltage).
     settle_s: float = 0.0
+    # Wait between arming the VNA (after the setup and arm commands, *OPC? answered) and the USB
+    # pulse. The VNA is still busy for a few seconds after being reconfigured and armed, and drops a
+    # trigger edge that arrives then (the gimbal scanner measured ~3 s and waits 5 s).
+    arm_wait_s: float = 5.0
     sample_overhead_s: float = 0.1111111e-3   # per-sample overhead on top of 1 / ifbw_hz (estimate only)
 
     def holds_s(self) -> tuple[float, ...]:

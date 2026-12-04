@@ -10,14 +10,6 @@ points than was set up is refused, since cw_dt_s would then be wrong for it. set
 the settings CW capture changes (CW mode, IF bandwidth, trigger source, hold function) and
 close() puts them back, so the next frequency sweep isn't left waiting for an external trigger.
 
-The arm / trigger / read order follows the proven SpecVision range script (VnaInstance):
-  arm:  :TRIG:SOUR EXT first, THEN :SENS1:HOLD:FUNC SING. Setting single-sweep hold while the
-        source is still internal starts a sweep straight away, before the trigger, so the
-        capture wouldn't line up with the profile and the external pulse would be ignored.
-  wait: ARM_SETTLE_S after arming. The MS46322B is busy for about 3 s after the arm and drops a
-        trigger edge that arrives in that window: no sweep runs, and the read returns whatever
-        the previous capture left in the buffer. *OPC? does not wait for this.
-  read: :SENS1:HOLD:FUNC HOLD, a short pause, THEN read the buffer.
 """
 
 from __future__ import annotations
@@ -34,15 +26,14 @@ import pyvisa
 
 from config import TransientConfig, VNAConfig
 
-ARM_SETTLE_S = 5.0
-"""Seconds to wait after arming a USB-triggered CW capture before firing the trigger. The MS46322B
-was measured busy for about 3 s after the arm (a trigger in that window is dropped); 5 is that plus
-margin, the value from the proven reference script. Worth shortening once measured on this VNA:
-it is added to every element's capture."""
-READ_SETTLE_S = 0.1   # after :SENS1:HOLD:FUNC HOLD, before reading the buffer (as in the reference)
-
 # Settings CW capture changes, put back by close() (query = command + "?").
 CW_RESTORED_SETTINGS = (":SENS1:SWE:CW", ":SENS1:BAND", ":TRIG:SOUR", ":SENS1:HOLD:FUNC")
+
+
+def _measured_length(s11: np.ndarray) -> int:
+    """Samples before the unmeasured tail (points not yet swept read back as exactly 1+0j or 0)."""
+    real = np.flatnonzero(~((s11 == 1) | (s11 == 0)))
+    return int(real[-1]) + 1 if real.size else 0
 
 
 class UsbTrigger:
@@ -222,7 +213,6 @@ class VNAController(VNAInstrument):
             self._write_checked(f":SENS1:BAND {t.ifbw_hz}")
             self._write_checked(f":SENS1:SWE:CW:POIN {points}")
             self._write_checked(":FORM:DATA REAL")                 # 64-bit binary
-            self._write_checked(":FORM:BORD SWAP")                 # little-endian, to match read_cw's is_big_endian=False
             self._write_checked(":CALC1:PAR1:DEF S11")
             self._write_checked(":CALC1:PAR1:SEL")
             self.instr.query("*OPC?")
@@ -245,21 +235,12 @@ class VNAController(VNAInstrument):
                      t.freq_hz / 1e9, t.ifbw_hz, points, self.cw_dt_s * 1e3, sweep_time, source)
 
     def arm_cw(self) -> None:
-        """Gets ready for one capture; called before every element (the single-sweep hold fires
-        once and then holds, so it has to be re-armed each time).
-
-        USB trigger: trigger source external FIRST, then single-sweep hold, then wait
-        ARM_SETTLE_S so the VNA has finished arming before the pulse (see the module notes).
-        Software trigger: the channel is simply held, and fire_cw sends :TRIG:SING, the same
-        trigger the frequency-sweep scans use."""
-        if self._cw.trigger == "usb":
-            self.instr.write(":TRIG:SOUR EXT")
-            self.instr.write(":SENS1:HOLD:FUNC SING")
-            self.instr.query("*OPC?")
-            time.sleep(ARM_SETTLE_S)
-        else:
-            self.instr.write(":SENS1:HOLD:FUNC HOLD")
-            self.instr.query("*OPC?")
+        """Single-sweep hold, waiting for the trigger. The command order and timing of arm, fire
+        and read are exactly those of the original (pre-1.18.1) code, which ran large arrays
+        reliably; this VNA is sensitive to them. The checks in read_cw send nothing to the VNA."""
+        self.instr.write(":SENS1:HOLD:FUNC SING")
+        self.instr.write(f":TRIG:SOUR {'EXT' if self._cw.trigger == 'usb' else 'INT'}")
+        self.instr.query("*OPC?")
 
     def fire_cw(self) -> float:
         """Starts the capture. Returns time.perf_counter() taken immediately before the trigger
@@ -269,27 +250,31 @@ class VNAController(VNAInstrument):
             self._trigger_pin.pulse()
         else:
             self.instr.write(":TRIG:SING")
+        self._fired_at = t0
         return t0
 
     def read_cw(self) -> np.ndarray:
-        """Called once the capture has had time to finish. Holds the channel first, then reads,
-        the order the reference script uses."""
-        self.instr.write(":SENS1:HOLD:FUNC HOLD")
-        time.sleep(READ_SETTLE_S)
+        held_after = time.perf_counter() - getattr(self, "_fired_at", time.perf_counter())
         raw = self.instr.query_binary_values(":CALC1:DATA:SDATA?", datatype="d", is_big_endian=False,
                                              container=np.array)
         if raw.size % 2:
             raise RuntimeError(f"The VNA returned an odd number of values ({raw.size}) for complex S11.")
         s11 = raw[0::2] + 1j * raw[1::2]
+        self.instr.write(":SENS1:HOLD:FUNC HOLD")   # keep the trace frozen after reading
         if s11.size != self.cw_points:
             raise RuntimeError(f"The VNA returned {s11.size} points instead of {self.cw_points}, so the time axis "
                                "would be wrong for this capture; not saved.")
+        # Checks below only look at the data; they send nothing to the VNA.
         if self._last_cw is not None and np.array_equal(s11, self._last_cw):
-            # A dropped trigger leaves the previous capture in the buffer. Real captures never
-            # repeat bit for bit (noise alone sees to that), so this is the VNA not having swept.
-            raise RuntimeError("The VNA returned exactly the previous capture: the trigger was missed and no "
-                               "sweep ran. Not saved. If this keeps happening, raise ARM_SETTLE_S in vna.py.")
+            raise RuntimeError("The VNA returned exactly the previous capture: no sweep ran. Not saved.")
         self._last_cw = s11.copy()
+        unmeasured = s11.size - _measured_length(s11)
+        if unmeasured:
+            dt_real = held_after / max(s11.size - unmeasured, 1)
+            logging.warning("Capture read before the VNA finished it: the last %d of %d points (%.1f s) were never "
+                            "measured. The VNA takes about %.3f ms per point; set Sample overhead to about %.5f s "
+                            "(Advanced, Transient) so the whole profile is captured.", unmeasured, s11.size,
+                            unmeasured * dt_real, dt_real * 1e3, max(dt_real - 1.0 / self._cw.ifbw_hz, 0.0))
         return s11
 
     def _restore_after_cw(self) -> None:

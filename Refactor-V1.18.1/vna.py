@@ -195,10 +195,10 @@ class VNAController(VNAInstrument):
         if transient.trigger == "usb" and self._trigger_pin is None:
             self._trigger_pin = UsbTrigger(transient.trigger_port)
         t = transient
-        points = t.estimated_points()
+        points = t.estimated_points()   # covers the profile plus headroom (buffer_s)
         if points > t.max_points:
             raise ValueError(
-                f"A {t.duration_s:g} s profile needs {points} points at {t.ifbw_hz:g} Hz IF bandwidth, more than the "
+                f"A {t.duration_s:g} s profile (a {t.buffer_s:g} s buffer) needs {points} points at {t.ifbw_hz:g} Hz IF bandwidth, more than the "
                 f"VNA's {t.max_points}. Use a lower IF bandwidth (fewer samples per second), shorter holds, or fewer steps.")
         self.instr.write("*CLS")
         self.instr.write(":SENS1:SWE:CW 1")                 # CW mode on CH1
@@ -262,13 +262,12 @@ class VNAController(VNAInstrument):
         if self._last_cw is not None and np.array_equal(s11, self._last_cw):
             raise RuntimeError("The VNA returned exactly the previous capture: no sweep ran. Not saved.")
         self._last_cw = s11.copy()
-        unmeasured = s11.size - _measured_length(s11)
-        if unmeasured:
-            dt_real = held_after / max(s11.size - unmeasured, 1)
-            logging.warning("Capture read before the VNA finished it: the last %d of %d points (%.1f s) were never "
-                            "measured. The VNA takes about %.3f ms per point; set Sample overhead to about %.5f s "
-                            "(Advanced, Transient) so the whole profile is captured.", unmeasured, s11.size,
-                            unmeasured * dt_real, dt_real * 1e3, max(dt_real - 1.0 / self._cw.ifbw_hz, 0.0))
+        if _measured_length(s11) >= s11.size:
+            # The buffer is sized so the read stops the sweep partway (TransientConfig.buffer_s).
+            logging.warning("The VNA finished the whole capture buffer before it was read (read %.1f s after the "
+                            "trigger, buffer %.1f s estimated). A capture left to finish has stopped the next "
+                            "trigger from working; lower Sample overhead or Read margin.",
+                            held_after, self.cw_sweep_time_s)
         return s11
 
     def close(self) -> None:

@@ -383,7 +383,7 @@ class SettingsTab(ttk.Frame):
         steps = (f"{len(holds)} steps x {holds[0]:g} s" if len(set(holds)) == 1
                  else " + ".join(f"{h:g} s at {v:g} V" for v, h in zip(t.voltages_v, holds)))
         self.transient_summary.configure(foreground="gray30", text=(
-            f"Each point: {steps} = one {t.duration_s:g} s capture, about "
+            f"Each point: {steps} = one {t.duration_s:g} s capture ({t.buffer_s:g} s buffer), about "
             f"{t.estimated_points()} of the VNA's {t.max_points} points, one every {dt_ms:.3f} ms "
             f"(at most {longest:.1f} s at this IF bandwidth)."))
 

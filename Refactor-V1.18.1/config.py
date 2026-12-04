@@ -226,11 +226,21 @@ class TransientConfig:
     def duration_s(self) -> float:
         return float(sum(self.holds_s()))
 
+    @property
+    def buffer_s(self) -> float:
+        """How long the VNA's capture buffer is made: the profile, the read margin, and headroom
+        (5% of the profile, at least 3 s). The capture is read, and the sweep stopped with HOLD,
+        at duration_s + read_margin_s, so the VNA is always stopped partway through its buffer,
+        as the lab's working gimbal scanner does (it sizes each sweep to 80-95% of the buffer).
+        A single sweep left to finish on its own stopped the next external trigger from
+        starting a capture. The headroom also covers the sample-interval estimate being off."""
+        return self.duration_s + self.read_margin_s + max(3.0, 0.05 * self.duration_s)
+
     def estimated_points(self) -> int:
         """Samples needed to cover the profile, from the estimated sample interval (the VNA's
         own sweep time is used once connected)."""
         import math
-        return math.ceil(self.duration_s / (1.0 / self.ifbw_hz + self.sample_overhead_s))
+        return math.ceil(self.buffer_s / (1.0 / self.ifbw_hz + self.sample_overhead_s))
 
 
 @dataclass

@@ -573,6 +573,8 @@ class AutomatedArrayScanner:
                     pass
             _wait_until(t0 + t.duration_s + t.read_margin_s)   # before the buffer ends: see TransientConfig.buffer_s
             s11 = self.vna.read_cw()
+            if t.settle_s > 0:   # board stays at the last voltage; not recorded (TransientConfig.settle_s)
+                time.sleep(t.settle_s)
             late = sent - planned
             logging.info("Transient %s row %d col %d: %d steps, sent up to %.1f ms late, board returned in up to %.1f ms",
                          point.density, point.logical_row, point.logical_col, n,

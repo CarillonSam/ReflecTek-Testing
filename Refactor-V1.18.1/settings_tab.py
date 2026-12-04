@@ -81,8 +81,9 @@ FIELD_HINTS = {
     "transient.trigger": "usb: pulse on trigger_port; software: over VISA",
     "transient.trigger_port": "COM port wired to the VNA's external trigger",
     "transient.max_points": "the VNA's limit on points per CW capture",
-    "transient.read_margin_s": "extra wait before reading each capture",
-    "transient.sample_overhead_s": "for the estimate only; the VNA's sweep time is used",
+    "transient.read_margin_s": "recorded after the last step (uses points)",
+    "transient.settle_s": "wait after each capture at the last voltage, not recorded",
+    "transient.sample_overhead_s": "time per point beyond 1/IFBW (0.00063 measured at 100 Hz)",
 }
 # Advanced text fields that only take fixed values: shown as a dropdown instead of a text box.
 FIELD_CHOICES = {

@@ -26,8 +26,8 @@ import pyvisa
 
 from config import TransientConfig, VNAConfig
 
-# Settings CW capture changes, put back by close() (query = command + "?").
-CW_RESTORED_SETTINGS = (":SENS1:SWE:CW", ":SENS1:BAND", ":TRIG:SOUR", ":SENS1:HOLD:FUNC")
+ARM_SETTLE_S = 5.0    # after arming, before the USB pulse (from the working range-test client)
+READ_SETTLE_S = 0.1   # after :SENS1:HOLD:FUNC HOLD, before reading (same)
 
 
 def _measured_length(s11: np.ndarray) -> int:
@@ -85,8 +85,7 @@ class VNAController(VNAInstrument):
         # Frequency axis of the sweep, set by initialize() from the instrument's read-back
         # start/stop/points (assumes a linear sweep).
         self.frequencies_hz: Optional[np.ndarray] = None
-        # CW capture (setup_cw): the settings to put back, the trigger, and the capture's shape.
-        self._cw_saved: dict[str, str] = {}
+        # CW capture (setup_cw): the trigger, and the capture's shape.
         self._cw: Optional[TransientConfig] = None
         self._trigger_pin: Optional[UsbTrigger] = None
         self.cw_points = 0
@@ -184,63 +183,52 @@ class VNAController(VNAInstrument):
     # ---------------------------------------------------------------- CW capture ----
 
     def setup_cw(self, transient: TransientConfig) -> None:
-        """Puts the VNA in CW mode for one capture long enough for the whole profile (the sum
-        of the holds, transient.duration_s). If the VNA's own sweep time comes out shorter than that,
-        the point count is raised to cover it, up to transient.max_points."""
+        """Puts the VNA in CW mode for one capture long enough for the whole profile (the sum of
+        the holds). The commands for setup, arm, fire and read are exactly those of the lab's
+        working range-test client (vna_client.py / trigger.py): plain writes, the only query
+        *OPC?. This VNA is sensitive to the command sequence; a query it doesn't answer (it gives
+        no sweep time) can leave every later reply one step behind, so nothing else is asked of
+        it. The sample interval is therefore the estimate 1 / ifbw_hz + sample_overhead_s (about
+        0.00063 s at 100 Hz on this VNA); the Analysis tab recovers the real one from the data."""
         self._ensure_open()
-        logging.info("VNA identified as: %s", self.instr.query("*IDN?").strip())
-        if self._cw is None:   # remember the original settings once, before changing anything
-            for cmd in CW_RESTORED_SETTINGS:
-                try:
-                    self._cw_saved[cmd] = self.instr.query(cmd + "?").strip()
-                except Exception as e:
-                    logging.warning("Couldn't read %s before CW capture, so it won't be put back: %s", cmd, e)
         self._cw = transient
         if transient.trigger == "usb" and self._trigger_pin is None:
             self._trigger_pin = UsbTrigger(transient.trigger_port)
-
         t = transient
-        duration = t.duration_s
         points = t.estimated_points()
-        for _ in range(4):
-            if points > t.max_points:
-                raise ValueError(
-                    f"A {duration:g} s profile needs {points} points at {t.ifbw_hz:g} Hz IF bandwidth, more than the "
-                    f"VNA's {t.max_points}. Use a lower IF bandwidth (fewer samples per second), shorter holds, or fewer steps.")
-            self.instr.write("*CLS")
-            self._write_checked(":SENS1:SWE:CW 1")                 # CW mode on CH1
-            self._write_checked(f":SENS1:FREQ:CW {t.freq_hz}")
-            self._write_checked(f":SENS1:BAND {t.ifbw_hz}")
-            self._write_checked(f":SENS1:SWE:CW:POIN {points}")
-            self._write_checked(":FORM:DATA REAL")                 # 64-bit binary
-            self._write_checked(":CALC1:PAR1:DEF S11")
-            self._write_checked(":CALC1:PAR1:SEL")
-            self.instr.query("*OPC?")
-            try:
-                sweep_time, source = float(self.instr.query(":SENS1:SWE:TIM?").strip()), "instrument"
-                if not sweep_time > 0:
-                    raise ValueError
-            except Exception:
-                sweep_time = points * (1.0 / t.ifbw_hz + t.sample_overhead_s)
-                source = "estimate (the VNA didn't report its sweep time)"
-            if sweep_time >= duration:
-                break
-            points = math.ceil(points * duration / sweep_time) + 1
-        else:
-            raise RuntimeError(f"Couldn't set up a CW capture covering {duration:g} s (last: {sweep_time:g} s).")
+        if points > t.max_points:
+            raise ValueError(
+                f"A {t.duration_s:g} s profile needs {points} points at {t.ifbw_hz:g} Hz IF bandwidth, more than the "
+                f"VNA's {t.max_points}. Use a lower IF bandwidth (fewer samples per second), shorter holds, or fewer steps.")
+        self.instr.write("*CLS")
+        self.instr.write(":SENS1:SWE:CW 1")                 # CW mode on CH1
+        self.instr.write(f":SENS1:FREQ:CW {t.freq_hz}")
+        self.instr.write(f":SENS1:BAND {t.ifbw_hz}")
+        self.instr.write(f":SENS1:SWE:CW:POIN {points}")
+        self.instr.write(":FORM:DATA REAL")                 # 64-bit binary
+        self.instr.write(":FORM:BORD SWAP")                 # little-endian, matching the read
+        self.instr.write(":CALC1:PAR1:DEF S11")
+        self.instr.write(":CALC1:PAR1:SEL")
+        self.instr.query("*OPC?")                           # wait for setup to apply
+        dt = 1.0 / t.ifbw_hz + t.sample_overhead_s
         self._last_cw = None
-        self.cw_points, self.cw_sweep_time_s = points, sweep_time
-        self.cw_dt_s, self.cw_dt_source = sweep_time / points, source
-        logging.info("CW capture: %.4f GHz, IFBW %g Hz, %d points, one every %.4f ms, %.3f s (%s)",
-                     t.freq_hz / 1e9, t.ifbw_hz, points, self.cw_dt_s * 1e3, sweep_time, source)
+        self.cw_points, self.cw_sweep_time_s = points, points * dt
+        self.cw_dt_s, self.cw_dt_source = dt, "estimate (1 / IFBW + sample_overhead_s)"
+        logging.info("CW capture: %.4f GHz, IFBW %g Hz, %d points, one every %.4f ms, %.3f s (estimated)",
+                     t.freq_hz / 1e9, t.ifbw_hz, points, dt * 1e3, self.cw_sweep_time_s)
 
     def arm_cw(self) -> None:
-        """Single-sweep hold, waiting for the trigger. The command order and timing of arm, fire
-        and read are exactly those of the original (pre-1.18.1) code, which ran large arrays
-        reliably; this VNA is sensitive to them. The checks in read_cw send nothing to the VNA."""
-        self.instr.write(":SENS1:HOLD:FUNC SING")
-        self.instr.write(f":TRIG:SOUR {'EXT' if self._cw.trigger == 'usb' else 'INT'}")
-        self.instr.query("*OPC?")
+        """As the working client: trigger source, then single-sweep hold, *OPC?, then wait
+        ARM_SETTLE_S (the VNA drops a trigger edge that arrives while it is still arming)."""
+        if self._cw.trigger == "usb":
+            self.instr.write(":TRIG:SOUR EXT")
+            self.instr.write(":SENS1:HOLD:FUNC SING")
+            self.instr.query("*OPC?")
+            time.sleep(ARM_SETTLE_S)
+        else:   # software trigger (not in the working client): as the original vna.py
+            self.instr.write(":SENS1:HOLD:FUNC SING")
+            self.instr.write(":TRIG:SOUR INT")
+            self.instr.query("*OPC?")
 
     def fire_cw(self) -> float:
         """Starts the capture. Returns time.perf_counter() taken immediately before the trigger
@@ -254,16 +242,22 @@ class VNAController(VNAInstrument):
         return t0
 
     def read_cw(self) -> np.ndarray:
+        """As the working client: hold the channel, 0.1 s, then read. Holding can end the buffer
+        early (the client notes the read may be shorter than the points set up); the missing end
+        is filled with 1+0j, the VNA's own marker for unmeasured points, so sample k stays at k * dt."""
         held_after = time.perf_counter() - getattr(self, "_fired_at", time.perf_counter())
+        self.instr.write(":SENS1:HOLD:FUNC HOLD")
+        time.sleep(READ_SETTLE_S)
         raw = self.instr.query_binary_values(":CALC1:DATA:SDATA?", datatype="d", is_big_endian=False,
                                              container=np.array)
         if raw.size % 2:
             raise RuntimeError(f"The VNA returned an odd number of values ({raw.size}) for complex S11.")
         s11 = raw[0::2] + 1j * raw[1::2]
-        self.instr.write(":SENS1:HOLD:FUNC HOLD")   # keep the trace frozen after reading
-        if s11.size != self.cw_points:
-            raise RuntimeError(f"The VNA returned {s11.size} points instead of {self.cw_points}, so the time axis "
-                               "would be wrong for this capture; not saved.")
+        if s11.size > self.cw_points:
+            raise RuntimeError(f"The VNA returned {s11.size} points, more than the {self.cw_points} set up, so the "
+                               "time axis would be wrong for this capture; not saved.")
+        if s11.size < self.cw_points:
+            s11 = np.concatenate([s11, np.ones(self.cw_points - s11.size, dtype=complex)])
         # Checks below only look at the data; they send nothing to the VNA.
         if self._last_cw is not None and np.array_equal(s11, self._last_cw):
             raise RuntimeError("The VNA returned exactly the previous capture: no sweep ran. Not saved.")
@@ -277,22 +271,15 @@ class VNAController(VNAInstrument):
                             unmeasured * dt_real, dt_real * 1e3, max(dt_real - 1.0 / self._cw.ifbw_hz, 0.0))
         return s11
 
-    def _restore_after_cw(self) -> None:
-        for cmd, value in self._cw_saved.items():
-            try:
-                self.instr.write(f"{cmd} {value}")
-            except Exception as e:
-                logging.warning("Couldn't put %s back to %s after CW capture: %s", cmd, value, e)
-        try:
-            self.instr.query("*OPC?")
-        except Exception:
-            pass
-        self._cw_saved, self._cw = {}, None
-
     def close(self) -> None:
+        # After a transient capture: hold the channel and leave CW mode, with plain writes (no
+        # queries). The trigger source stays External and the IF bandwidth at the capture's: set
+        # them back on the VNA before a frequency sweep.
         try:
             if self.instr is not None and self._cw is not None:
-                self._restore_after_cw()
+                self.instr.write(":SENS1:HOLD:FUNC HOLD")
+                self.instr.write(":SENS1:SWE:CW 0")
+                self._cw = None
         except Exception:
             pass
         try:
